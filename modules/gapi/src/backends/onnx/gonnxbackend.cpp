@@ -214,6 +214,7 @@ static void addOpenVINOExecutionProvider(Ort::Env            &env,
             session_ep_devices.resize(1);
         }
         options.erase("device_type");
+        std::cout << "opencv_gapi: Calling AppendExecutionProvider_V2" << std::endl;
         session_options->AppendExecutionProvider_V2(env, session_ep_devices, options);
      } catch (const std::exception &e) {
          std::stringstream ss;

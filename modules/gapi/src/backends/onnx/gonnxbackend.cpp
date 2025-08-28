@@ -176,7 +176,8 @@ static void addTensorRTExecutionProvider(Ort::SessionOptions *session_options,
      }
 }
 
-static void addOpenVINOExecutionProvider(Ort::SessionOptions *session_options,
+static void addOpenVINOExecutionProvider(Ort::Env            &env,
+                                         Ort::SessionOptions *session_options,
                                          const cv::gapi::onnx::ep::OpenVINO &ov_ep) {
      std::unordered_map<std::string, std::string> options;
 
@@ -197,7 +198,23 @@ static void addOpenVINOExecutionProvider(Ort::SessionOptions *session_options,
             options.insert(ov_ep.params_map.begin(), ov_ep.params_map.end());
         }
         //  AppendExecutionProvider function expects a const std::unordered_map as its second argument
-        session_options->AppendExecutionProvider("OpenVINO", options);
+        auto ep_devices = env.GetEpDevices();
+        std::vector<Ort::ConstEpDevice> session_ep_devices;
+        for (Ort::ConstEpDevice& device : ep_devices) {
+            std::string epName = device.EpName();
+            if (epName != "OpenVINOExecutionProvider") continue;
+            const auto& meta_kv = device.EpMetadata().GetKeyValuePairs();
+            auto device_type_it = meta_kv.find("ov_device");
+            if (device_type_it == meta_kv.end()) continue;
+            std::string device_type = device_type_it->second;
+            if (device_type == options["device_type"])
+                session_ep_devices.push_back(device);
+        }
+        if (!session_ep_devices.empty()) {
+            session_ep_devices.resize(1);
+        }
+        options.erase("device_type");
+        session_options->AppendExecutionProvider_V2(env, session_ep_devices, options);
      } catch (const std::exception &e) {
          std::stringstream ss;
          ss << "ONNX Backend: Failed to enable OpenVINO"
@@ -206,14 +223,16 @@ static void addOpenVINOExecutionProvider(Ort::SessionOptions *session_options,
      }
 }
 
-static void addExecutionProvider(Ort::SessionOptions          *session_options,
+static void addExecutionProvider(Ort::Env                     &env,
+                                 Ort::SessionOptions          *session_options,
                                  const cv::gapi::onnx::ep::EP &execution_provider) {
     namespace ep = cv::gapi::onnx::ep;
     switch (execution_provider.index()) {
         case ep::EP::index_of<ep::OpenVINO>(): {
              GAPI_LOG_INFO(NULL, "OpenVINO Execution Provider is added.");
              const auto &ov_ep = cv::util::get<ep::OpenVINO>(execution_provider);
-             addOpenVINOExecutionProvider(session_options, ov_ep);
+
+             addOpenVINOExecutionProvider(env, session_options, ov_ep);
              break;
         }
         case ep::EP::index_of<ep::DirectML>(): {
@@ -737,11 +756,13 @@ ONNXCompiled::ONNXCompiled(const gapi::onnx::detail::ParamDesc &pp)
     //     Execution Provider.
     // Create and initialize the ONNX environment
     this_env = Ort::Env(ORT_LOGGING_LEVEL_WARNING, "");
+    const ORTCHAR_T* library_path = ORT_TSTR("onnxruntime_providers_openvino_plugin.dll");
+    this_env.RegisterExecutionProviderLibrary("OpenVINOExecutionProvider", library_path);
     // Create and initialize the ONNX session
     Ort::SessionOptions session_options;
     GAPI_LOG_INFO(NULL, "Adding Execution Providers for \"" << pp.model_path << "\"");
     for (const auto &ep : pp.execution_providers) {
-        cv::gimpl::onnx::addExecutionProvider(&session_options, ep);
+        cv::gimpl::onnx::addExecutionProvider(this_env, &session_options, ep);
     }
 
     for (const auto &option : pp.session_options) {
